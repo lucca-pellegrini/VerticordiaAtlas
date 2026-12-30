@@ -629,6 +629,28 @@ describe("server/api and server/ws integration", () => {
 		60_000,
 	);
 
+	test.concurrent(
+		"collectMapPackItems includes compact and details files beside data.json",
+		async () => {
+			const items = await collectMapPackItems(
+				path.join(process.cwd(), "public"),
+				path.join(process.cwd(), "cache", "tiles"),
+				"re7",
+				"baker-ranch",
+			);
+			expect(items).not.toBeNull();
+			expect(items!.some((i) => i.url === "/maps/re7/baker-ranch/data.json")).toBe(true);
+			expect(items!.some((i) => i.url === "/maps/re7/baker-ranch/data.compact.json")).toBe(true);
+			expect(items!.some((i) => i.url === "/maps/re7/baker-ranch/data.details.json")).toBe(true);
+			for (const name of ["data.json", "data.compact.json", "data.details.json"]) {
+				const item = items!.find((i) => i.url === `/maps/re7/baker-ranch/${name}`);
+				expect(item?.contentType).toBe("application/json");
+				expect(item!.size).toBeGreaterThan(0);
+			}
+		},
+		30_000,
+	);
+
 	test.skipIf(!HAS_RE7_BAKER_RANCH_TILES).concurrent(
 		"collectMapPackItems gathers all metadata and tiles with root URLs and deduplication info",
 		async () => {
@@ -642,6 +664,8 @@ describe("server/api and server/ws integration", () => {
 			expect(items!.length).toBeGreaterThan(10);
 			expect(items!.some((i) => i.url === "/maps/re7/meta.json")).toBe(true);
 			expect(items!.some((i) => i.url === "/maps/re7/baker-ranch/data.json")).toBe(true);
+			expect(items!.some((i) => i.url === "/maps/re7/baker-ranch/data.compact.json")).toBe(true);
+			expect(items!.some((i) => i.url === "/maps/re7/baker-ranch/data.details.json")).toBe(true);
 			expect(items!.some((i) => i.url.startsWith("/maps/re7/baker-ranch/tiles/"))).toBe(true);
 			for (const item of items!) {
 				expect(item.url.startsWith("/")).toBe(true);
