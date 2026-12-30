@@ -11,7 +11,7 @@ import { applyFoundChange, loadFoundFromProfile, notifyFoundChange, writeFoundTo
 import { refreshAll, rememberCamera, syncMapToProfile } from "./map-view.ts";
 import { loadMapState, renderPresets, savePresets, tagOnly, tagSwitchUsable } from "./presets.ts";
 import { easeInOutCubic, endMorph, rebuildUserData, startMorph } from "./sidebar.ts";
-import { $, askDialog, state, syncNote, toast, uid } from "./state.ts";
+import { $, askDialog, state, syncNote, toast, uid, UNTAGGED } from "./state.ts";
 
 export const HEX = /^#[0-9a-f]{6}$/i;
 export const GLYPH = /^[a-z0-9-]{1,60}$/;
@@ -98,8 +98,30 @@ export async function loadProfiles(): Promise<void> {
 	if (wantProfile && state.profile) setMeta("last-profile:" + state.entry.id, state.profile.id);
 }
 
-// A profile's own data (categories, markers, drawings, cameras) can come from an imported file, so nothing in it is
-// trusted: every field is checked and clipped to what the page expects, and anything else is dropped.
+const cleanSavedView = (raw: any): Record<string, any> => {
+	const list = (v: any): any[] => (Array.isArray(v) ? v : []);
+	const collapsed: (number | string)[] = [];
+	for (const id of list(raw?.collapsed)) {
+		if (typeof id === "string") {
+			const s = clip(id, 80);
+			if (s) collapsed.push(s);
+		} else if (finite(id) !== undefined) collapsed.push(id);
+	}
+	const tag = raw?.tag;
+	return {
+		hidden: list(raw?.hidden).filter((id) => finite(id) !== undefined),
+		hideFound: !!raw?.hideFound,
+		collapsed,
+		presetId: typeof raw?.presetId === "string" ? clip(raw.presetId, 80) || null : null,
+		baseline: Array.isArray(raw?.baseline) ? raw.baseline.filter((id: any) => finite(id) !== undefined) : null,
+		tag: tag === UNTAGGED || finite(tag) !== undefined ? tag : null,
+		tagStrict: !!raw?.tagStrict,
+	};
+};
+
+// A profile's own data (categories, markers, drawings, cameras, views) can come from an imported file or a
+// synced record, so nothing in it is trusted: every field is checked and clipped to what the page expects,
+// and anything else is dropped.
 export function cleanUserData<T extends Record<string, any>>(p: T): T {
 	const firstMap: string = state.meta?.maps?.[0]?.slug || "";
 	const list = (v: any): any[] => (Array.isArray(v) ? v : []);
@@ -173,6 +195,17 @@ export function cleanUserData<T extends Record<string, any>>(p: T): T {
 	}
 	if (atCount > 0) (p as any).foundAt = cleanedAt;
 	else delete (p as any).foundAt;
+	if (p.view !== undefined) {
+		const views: Record<string, any> = {};
+		if (p.view && typeof p.view === "object" && !Array.isArray(p.view)) {
+			for (const [k, raw] of Object.entries<any>(p.view)) {
+				const map = clip(k, 80);
+				if (!map || !raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+				views[map] = cleanSavedView(raw);
+			}
+		}
+		(p as any).view = views;
+	}
 	return p;
 }
 

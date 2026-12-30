@@ -11,6 +11,7 @@
 
 import { contentKey as defaultContentKey, fnv, sendKey as defaultSendKey } from "../shared/sync-rules.ts";
 import type { Profile, SyncItem } from "../shared/types.ts";
+import { cleanUserData } from "./map/profiles.ts";
 
 const CHANNEL = "va-sync";
 const LOCK = "va-sync-leader";
@@ -124,7 +125,12 @@ export function createSync({
 		if (item.key.startsWith("profile:")) {
 			const [, game, id] = item.key.split(":");
 			if (item.value === null) await store.deleteProfile(`${game}:${id}`);
-			else await store.putProfile({ ...(item.value as Profile), key: `${game}:${id}`, game, id });
+			else {
+				// synced records are untrusted JSON: sanitize before IndexedDB so a bad view cannot crash boot
+				// applyProfile still sanitizes the open profile afterwards
+				const rec = cleanUserData({ ...(item.value as Profile), key: `${game}:${id}`, game, id });
+				await store.putProfile(rec);
+			}
 		} else {
 			const k = item.key.slice(5);
 			if (item.value === null) await store.removeMeta(k);
