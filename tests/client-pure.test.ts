@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // SPDX-FileCopyrightText: Copyright © 2026 Lucca M. A. Pellegrini <lucca@verticordia.com>
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 
 import {
 	formatAccountDate,
@@ -40,6 +40,7 @@ import {
 	buildRegionFeatures,
 	circleStyleOf,
 	createScheduler,
+	mapData,
 	mapLimits,
 	normalizeTextSizeExpression,
 	resolveTilesets,
@@ -1533,6 +1534,56 @@ describe("progress exports", () => {
 			]),
 		).toBe("Game: 4 of 10 markers found (40%)\nOne: 3 of 6 (50%)\nTwo: not available offline\nThree: not loaded");
 	}, 30_000);
+});
+describe("map data session cache", () => {
+	const realFetch = globalThis.fetch;
+	afterEach(() => {
+		globalThis.fetch = realFetch;
+		state.folder = "";
+	});
+	const serve = (files: Record<string, unknown>, seen: string[] = []) => {
+		globalThis.fetch = (async (u: any) => {
+			const url = String(u);
+			seen.push(url);
+			return url in files ? new Response(JSON.stringify(files[url])) : new Response("nope", { status: 404 });
+		}) as any;
+		return seen;
+	};
+	const payload = {
+		locations: [{ id: 1, latitude: "1", longitude: "2" }],
+	};
+
+	test.serial(
+		"keep=false reads an unused map without pinning it in the session cache",
+		async () => {
+			state.folder = "/maps/g";
+			const seen = serve({ "/maps/g/stats-nokeep/data.json": payload });
+			const info = { slug: "stats-nokeep", data: "stats-nokeep/data.json" };
+			const first = await mapData(info, false);
+			expect(first.locations).toHaveLength(1);
+			expect(seen).toEqual(["/maps/g/stats-nokeep/data.json"]);
+			seen.length = 0;
+			await mapData(info, false);
+			expect(seen).toEqual(["/maps/g/stats-nokeep/data.json"]);
+		},
+		30_000,
+	);
+
+	test.serial(
+		"the open map stays cached after a keep=false read",
+		async () => {
+			state.folder = "/maps/g";
+			const seen = serve({ "/maps/g/stats-keep/data.json": payload });
+			const info = { slug: "stats-keep", data: "stats-keep/data.json" };
+			const kept = await mapData(info);
+			expect(kept.locations).toHaveLength(1);
+			seen.length = 0;
+			const reused = await mapData(info, false);
+			expect(reused).toBe(kept);
+			expect(seen).toEqual([]);
+		},
+		30_000,
+	);
 });
 
 describe("frame scheduler (createScheduler)", () => {
