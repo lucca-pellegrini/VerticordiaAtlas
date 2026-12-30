@@ -375,43 +375,15 @@ export async function profileAction(act: string): Promise<void> {
 		refreshAll();
 	} else if (act === "export") {
 		await saveProfileNow();
-		// every profile with what is in it: found markers, drawings, the user's own categories and markers, and the
-		// map and camera it was on; plus the game's presets (they are per game, so there is one list)
+		// every profile with what is in it: found markers, drawings, the user's own categories and markers, filter
+		// views, and the map and camera it was on; plus the game's presets (they are per game, so there is one list)
 		const presets = state.presets.map((q: any) => ({ id: q.id, name: q.name, hidden: q.hidden }));
 		const payload = {
 			app: "offline-map-viewer",
 			version: 1,
 			game: state.entry.id,
 			exported: new Date().toISOString(),
-			profiles: state.profiles.map(
-				({
-					id,
-					name,
-					tag,
-					found,
-					foundAt,
-					created,
-					updated,
-					map,
-					cameras,
-					drawings,
-					userCats,
-					userMarkers,
-				}: any) => ({
-					id,
-					name,
-					tag,
-					found,
-					...(foundAt && Object.keys(foundAt).length ? { foundAt } : {}),
-					created,
-					updated,
-					map: map ?? null,
-					cameras: cameras || {},
-					drawings: drawings || [],
-					userCats: userCats || [],
-					userMarkers: userMarkers || [],
-				}),
-			),
+			profiles: state.profiles.map((p: any) => exportProfileRecord(p)),
 			presets,
 		};
 		const a = document.createElement("a");
@@ -477,22 +449,7 @@ export async function importFile(file: File): Promise<void> {
 				state.profiles = state.profiles.filter((p: any) => !gone.includes(p));
 			}
 			takenNames.add(name);
-			const rec = cleanUserData({
-				key: `${state.entry.id}:${id}`,
-				id,
-				game: state.entry.id,
-				name: clip(name, 60) || "Imported",
-				tag: typeof q.tag === "string" ? q.tag : null,
-				found: q.found,
-				foundAt: q.foundAt,
-				drawings: q.drawings,
-				userCats: q.userCats,
-				userMarkers: q.userMarkers,
-				map: q.map,
-				cameras: q.cameras,
-				created: finite(q.created) ?? Date.now(),
-				updated: Date.now(),
-			});
+			const rec = importProfileRecord(q, { game: state.entry.id, id, name });
 			await dbPut("profiles", rec);
 			const at = state.profiles.findIndex((x: any) => x.id === rec.id);
 			if (at >= 0) state.profiles[at] = rec;
@@ -527,6 +484,67 @@ export async function importFile(file: File): Promise<void> {
 	} catch (e: any) {
 		toast("Import failed: " + e.message, 5000);
 	}
+}
+
+// A saved view is restored from an export file. Keep hidden/collapsed as arrays so loadMapState's
+// `new Set(v.hidden || [])` cannot throw on a hand-edited file. Full field sanitization belongs in
+// cleanUserData; this is only the crash guard while that pass does not yet cover view.
+export function sanitizeProfileView(view: any): Record<string, any> | undefined {
+	if (view == null) return undefined;
+	if (typeof view !== "object" || Array.isArray(view)) return {};
+	const out: Record<string, any> = {};
+	for (const [k, raw] of Object.entries<any>(view)) {
+		const map = clip(k, 80);
+		if (!map || !raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+		const entry: Record<string, any> = { ...raw };
+		if (entry.hidden != null && !Array.isArray(entry.hidden)) entry.hidden = [];
+		if (entry.collapsed != null && !Array.isArray(entry.collapsed)) entry.collapsed = [];
+		out[map] = entry;
+	}
+	return out;
+}
+
+// Fields written into a progress export file for one profile. View is included when the profile has one so a
+// later import can restore hidden categories, hide-found, and collapsed groups.
+export function exportProfileRecord(p: any): any {
+	const rec: any = {
+		id: p.id,
+		name: p.name,
+		tag: p.tag,
+		found: p.found,
+		...(p.foundAt && Object.keys(p.foundAt).length ? { foundAt: p.foundAt } : {}),
+		created: p.created,
+		updated: p.updated,
+		map: p.map ?? null,
+		cameras: p.cameras || {},
+		drawings: p.drawings || [],
+		userCats: p.userCats || [],
+		userMarkers: p.userMarkers || [],
+	};
+	if (p.view !== undefined) rec.view = sanitizeProfileView(p.view) ?? {};
+	return rec;
+}
+
+// Rebuild a stored profile from one imported record. Old export files have no `view`; those still import.
+export function importProfileRecord(q: any, opts: { game: string; id: string; name: string }): any {
+	const rec: any = {
+		key: `${opts.game}:${opts.id}`,
+		id: opts.id,
+		game: opts.game,
+		name: clip(opts.name, 60) || "Imported",
+		tag: typeof q.tag === "string" ? q.tag : null,
+		found: q.found,
+		foundAt: q.foundAt,
+		drawings: q.drawings,
+		userCats: q.userCats,
+		userMarkers: q.userMarkers,
+		map: q.map,
+		cameras: q.cameras,
+		created: finite(q.created) ?? Date.now(),
+		updated: Date.now(),
+	};
+	if (q.view !== undefined) rec.view = sanitizeProfileView(q.view) ?? {};
+	return cleanUserData(rec);
 }
 
 // "Name - copy" (then "- copy 2"...), not already in the set; the name is added to it
