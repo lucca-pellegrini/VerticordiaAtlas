@@ -838,7 +838,10 @@ export function createApi({
 			} catch {
 				/* malformed */
 			}
-			const hosts = [req.headers.get("host"), ...String(req.headers.get("x-forwarded-host") || "").split(",")]
+			const hosts = [
+				req.headers.get("host"),
+				...(trustProxy ? String(req.headers.get("x-forwarded-host") || "").split(",") : []),
+			]
 				.map((h) => String(h || "").trim())
 				.filter(Boolean);
 			if (!host || !hosts.includes(host)) return new Response("Forbidden", { status: 403 });

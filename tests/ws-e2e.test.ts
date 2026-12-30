@@ -108,9 +108,14 @@ describe("WebSocket e2e tests (/api/ws)", () => {
 			wsBaseUrl: string;
 			createAccount: () => Promise<{ cookie: string; user: any }>;
 		}) => Promise<void>,
+		opts: { trustProxy?: boolean } = {},
 	) {
 		const tmpDir = await mkdtemp(path.join(os.tmpdir(), "atlas-ws-test-"));
-		const api = createApi({ root: tmpDir, publicUrl: "http://127.0.0.1" });
+		const api = createApi({
+			root: tmpDir,
+			publicUrl: "http://127.0.0.1",
+			trustProxy: Boolean(opts.trustProxy),
+		});
 		const server = Bun.serve({
 			port: 0,
 			hostname: "127.0.0.1",
@@ -224,18 +229,41 @@ describe("WebSocket e2e tests (/api/ws)", () => {
 		30_000,
 	);
 
+	test.concurrent(
+		"accepts handshake when Origin matches X-Forwarded-Host and trustProxy is enabled",
+		() =>
+			withWsApp(
+				async ({ wsBaseUrl, createAccount }) => {
+					const { cookie } = await createAccount();
+					const client = await connectWs(`${wsBaseUrl}/api/ws?c=client-fwd`, {
+						Cookie: cookie,
+						Origin: "https://atlas.mycustomdomain.com",
+						"X-Forwarded-Host": "atlas.mycustomdomain.com",
+					});
+					const hello = await client.waitForMessage("hello");
+					expect(hello).toEqual({ type: "hello" });
+					client.close();
+				},
+				{ trustProxy: true },
+			),
+		30_000,
+	);
+
 	testWs(
-		"accepts handshake when Origin matches X-Forwarded-Host header",
-		async ({ baseUrl, wsBaseUrl, createAccount }) => {
+		"rejects handshake when Origin matches X-Forwarded-Host but trustProxy is off",
+		async ({ wsBaseUrl, createAccount }) => {
 			const { cookie } = await createAccount();
-			const client = await connectWs(`${wsBaseUrl}/api/ws?c=client-fwd`, {
-				Cookie: cookie,
-				Origin: "https://atlas.mycustomdomain.com",
-				"X-Forwarded-Host": "atlas.mycustomdomain.com",
-			});
-			const hello = await client.waitForMessage("hello");
-			expect(hello).toEqual({ type: "hello" });
-			client.close();
+			let failed = false;
+			try {
+				await connectWs(`${wsBaseUrl}/api/ws?c=client-fwd-untrusted`, {
+					Cookie: cookie,
+					Origin: "https://atlas.mycustomdomain.com",
+					"X-Forwarded-Host": "atlas.mycustomdomain.com",
+				});
+			} catch {
+				failed = true;
+			}
+			expect(failed).toBe(true);
 		},
 		30_000,
 	);
