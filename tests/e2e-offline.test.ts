@@ -30,7 +30,14 @@ beforeAll(async () => {
 	browser = await puppeteer.launch({
 		executablePath: "/usr/bin/chromium",
 		headless: true,
-		args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-gpu", "--disable-web-security"],
+		// Chrome 159 headless + --disable-gpu no longer falls back to SwiftShader WebGL
+		args: [
+			"--no-sandbox",
+			"--disable-setuid-sandbox",
+			"--disable-gpu",
+			"--disable-web-security",
+			"--enable-unsafe-swiftshader",
+		],
 	});
 }, 120_000);
 
