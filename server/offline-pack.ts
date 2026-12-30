@@ -133,11 +133,14 @@ export async function collectMapPackItems(
 		addItem(metaFile, `/maps/${gameSlug}/meta.json`, metaStat.size, metaStat.ino);
 	}
 
-	// 2. data.json
-	const dataFile = path.join(mapDir, "data.json");
-	const dataStat = await stat(dataFile).catch(() => null);
-	if (dataStat?.isFile()) {
-		addItem(dataFile, `/maps/${gameSlug}/${mapSlug}/data.json`, dataStat.size, dataStat.ino);
+	// 2. data.json, plus compact/details payloads when they sit beside it.
+	// The client prefers compact when meta.json names it; data.json stays for fallbacks.
+	for (const name of ["data.json", "data.compact.json", "data.details.json"]) {
+		const dataFile = path.join(mapDir, name);
+		const dataStat = await stat(dataFile).catch(() => null);
+		if (dataStat?.isFile()) {
+			addItem(dataFile, `/maps/${gameSlug}/${mapSlug}/${name}`, dataStat.size, dataStat.ino);
+		}
 	}
 
 	// 3. marker sprite assets
