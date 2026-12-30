@@ -57,7 +57,13 @@ import {
 } from "../src/client/map/markdown.ts";
 import { buildMarkerFilter } from "../src/client/map/marker-filter.ts";
 import { parseDemoPresets } from "../src/client/map/presets.ts";
-import { cleanUserData, uniqueName } from "../src/client/map/profiles.ts";
+import {
+	cleanUserData,
+	exportProfileRecord,
+	importProfileRecord,
+	sanitizeProfileView,
+	uniqueName,
+} from "../src/client/map/profiles.ts";
 import { indexedOthers, indexMap } from "../src/client/map/search-index.ts";
 import { matchOf, queryOf, truncateDesc } from "../src/client/map/search.ts";
 import { geomOf, insideGeom } from "../src/client/map/selection.ts";
@@ -474,6 +480,80 @@ describe("modularized map and home helpers", () => {
 
 		const allInvalid = cleanUserData({ found: [1], foundAt: { "1": -5, "2": 100, bad: 1.5 } } as any);
 		expect("foundAt" in allInvalid).toBe(false);
+	}, 30_000);
+
+	test("export and import keep per-map filter views, including files that omit view", () => {
+		const view = {
+			"the-lands-between": {
+				hidden: [10, 20],
+				hideFound: true,
+				collapsed: [3, "user-markers"],
+				presetId: "p1",
+				baseline: [10],
+				tag: 2,
+				tagStrict: true,
+			},
+		};
+		const exported = exportProfileRecord({
+			id: "p1",
+			name: "Main",
+			tag: null,
+			found: [1],
+			created: 1,
+			updated: 2,
+			map: "the-lands-between",
+			cameras: { "the-lands-between": { lng: 1, lat: 2, zoom: 8 } },
+			drawings: [],
+			userCats: [],
+			userMarkers: [],
+			view,
+		});
+		expect(exported.view).toEqual(view);
+		expect(exported.cameras).toEqual({ "the-lands-between": { lng: 1, lat: 2, zoom: 8 } });
+
+		const imported = importProfileRecord(exported, { game: "elden-ring", id: "p1", name: "Main" });
+		expect(imported.view).toEqual(view);
+		expect(imported.found).toEqual([1]);
+
+		const legacy = {
+			id: "old",
+			name: "Legacy",
+			tag: null,
+			found: [4],
+			created: 1,
+			updated: 2,
+			map: null,
+			cameras: {},
+			drawings: [],
+			userCats: [],
+			userMarkers: [],
+		};
+		expect("view" in exportProfileRecord(legacy)).toBe(false);
+		const restored = importProfileRecord(legacy, { game: "elden-ring", id: "old", name: "Legacy" });
+		expect("view" in restored).toBe(false);
+		expect(restored.found).toEqual([4]);
+	}, 30_000);
+
+	test("imported views with non-array hidden or collapsed cannot crash loadMapState", () => {
+		const dirty = importProfileRecord(
+			{
+				found: [1],
+				view: {
+					main: { hidden: 1, collapsed: { a: 1 }, hideFound: true },
+					broken: 3,
+				},
+			},
+			{ game: "elden-ring", id: "bad", name: "Bad" },
+		);
+		expect(dirty.view.main.hidden).toEqual([]);
+		expect(dirty.view.main.collapsed).toEqual([]);
+		expect(dirty.view.main.hideFound).toBe(true);
+		expect(dirty.view.broken).toBeUndefined();
+		// loadMapState does new Set(v.hidden || []) / new Set(v.collapsed || [])
+		expect(() => new Set(dirty.view.main.hidden || [])).not.toThrow();
+		expect(() => new Set(dirty.view.main.collapsed || [])).not.toThrow();
+		expect(sanitizeProfileView(1)).toEqual({});
+		expect(sanitizeProfileView(null)).toBeUndefined();
 	}, 30_000);
 
 	test("found.ts central mutation, bulk stamping, undo restoring old stamps, and legacy tolerance", () => {
