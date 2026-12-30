@@ -4,6 +4,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
@@ -817,6 +818,260 @@ describe("End-to-end authentication, verification, reset, and account credential
 					html: "<p>Body</p>",
 				}),
 			).rejects.toThrow("Amazon SES is not configured");
+		},
+		30_000,
+	);
+});
+
+describe("API request body size limits", () => {
+	async function withApi(fn: (ctx: { baseUrl: string; port: number }) => Promise<void>): Promise<void> {
+		const tmpDir = await mkdtemp(path.join(os.tmpdir(), "atlas-body-limit-"));
+		const api = createApi({
+			root: tmpDir,
+			publicUrl: "http://127.0.0.1",
+			argon2: { memoryCostKiB: 4096, timeCost: 1 },
+			emailSender: {
+				async send() {
+					return { messageId: "test-msg-id" };
+				},
+			},
+		});
+		const server = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			async fetch(req, s) {
+				const url = new URL(req.url);
+				if (url.pathname === "/api/ws") {
+					const rejected = api.upgrade(req, s);
+					if (rejected) return rejected;
+					return;
+				}
+				const res = await api.handle(req, url);
+				return res || new Response(null, { status: 404 });
+			},
+			websocket: api.websocket,
+		});
+		const port = server.port;
+		if (port == null) throw new Error("server did not bind a port");
+		try {
+			await fn({ baseUrl: `http://127.0.0.1:${port}`, port });
+		} finally {
+			server.stop(true);
+			api.close();
+			await rm(tmpDir, { recursive: true, force: true });
+		}
+	}
+
+	function padJson(bytes: number): string {
+		const prefix = '{"identifier":"nobody@example.com","password":"wrong-password","pad":"';
+		const suffix = '"}';
+		const pad = bytes - prefix.length - suffix.length;
+		if (pad < 0) throw new Error(`cannot pad JSON to ${bytes} bytes`);
+		return prefix + "x".repeat(pad) + suffix;
+	}
+
+	function padForm(bytes: number): string {
+		const prefix = "state=dummy&id_token=x&pad=";
+		const pad = bytes - prefix.length;
+		if (pad < 0) throw new Error(`cannot pad form to ${bytes} bytes`);
+		return prefix + "x".repeat(pad);
+	}
+
+	function rawHttp(
+		port: number,
+		request: string,
+		opts: { end?: boolean; timeoutMs?: number } = {},
+	): Promise<{ status: number; body: string }> {
+		const timeoutMs = opts.timeoutMs ?? 5000;
+		return new Promise((resolve, reject) => {
+			const sock = net.connect({ host: "127.0.0.1", port }, () => {
+				sock.write(request);
+				if (opts.end) sock.end();
+			});
+			const chunks: Buffer[] = [];
+			const timer = setTimeout(() => {
+				sock.destroy();
+				reject(new Error(`timed out after ${timeoutMs}ms waiting for HTTP response`));
+			}, timeoutMs);
+			sock.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+			sock.on("error", (err) => {
+				clearTimeout(timer);
+				reject(err);
+			});
+			sock.on("end", () => {
+				clearTimeout(timer);
+				const text = Buffer.concat(chunks).toString("utf8");
+				const m = /^HTTP\/1\.\d (\d+)/.exec(text);
+				const idx = text.indexOf("\r\n\r\n");
+				let body = idx >= 0 ? text.slice(idx + 4) : "";
+				if (/transfer-encoding:\s*chunked/i.test(text.slice(0, idx >= 0 ? idx : text.length))) {
+					body = decodeChunked(body);
+				}
+				resolve({ status: m ? Number(m[1]) : 0, body });
+			});
+		});
+	}
+
+	function decodeChunked(raw: string): string {
+		let rest = raw;
+		let out = "";
+		while (rest.length) {
+			const nl = rest.indexOf("\r\n");
+			if (nl < 0) break;
+			const size = Number.parseInt(rest.slice(0, nl), 16);
+			if (!Number.isFinite(size) || size === 0) break;
+			out += rest.slice(nl + 2, nl + 2 + size);
+			rest = rest.slice(nl + 2 + size + 2);
+		}
+		return out;
+	}
+
+	function chunkedBody(payload: string): ReadableStream<Uint8Array> {
+		const bytes = new TextEncoder().encode(payload);
+		return new ReadableStream({
+			start(controller) {
+				controller.enqueue(bytes);
+				controller.close();
+			},
+		});
+	}
+
+	test.concurrent(
+		"JSON body of exactly the login limit is accepted",
+		async () => {
+			await withApi(async ({ baseUrl }) => {
+				const body = padJson(2000);
+				expect(Buffer.byteLength(body)).toBe(2000);
+				const res = await fetch(`${baseUrl}/api/auth/login`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body,
+				});
+				expect(res.status).toBe(401);
+			});
+		},
+		30_000,
+	);
+
+	test.concurrent(
+		"JSON Content-Length over the login limit returns 413 without waiting for the rest of the body",
+		async () => {
+			await withApi(async ({ port }) => {
+				const partial = '{"identifier":"nobody@example.com"}';
+				const req =
+					`POST /api/auth/login HTTP/1.1\r\n` +
+					`Host: 127.0.0.1:${port}\r\n` +
+					`Content-Type: application/json\r\n` +
+					`Content-Length: 100000\r\n` +
+					`Connection: close\r\n` +
+					`\r\n` +
+					partial;
+				const res = await rawHttp(port, req, { timeoutMs: 4000 });
+				expect(res.status).toBe(413);
+				expect(JSON.parse(res.body).error).toBe("too large");
+			});
+		},
+		30_000,
+	);
+
+	test.concurrent(
+		"oversized JSON POST with Content-Length returns 413",
+		async () => {
+			await withApi(async ({ baseUrl }) => {
+				const res = await fetch(`${baseUrl}/api/auth/login`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: padJson(2001),
+				});
+				expect(res.status).toBe(413);
+				expect((await res.json()).error).toBe("too large");
+			});
+		},
+		30_000,
+	);
+
+	test.concurrent(
+		"chunked JSON POST with no Content-Length is rejected once it exceeds the limit",
+		async () => {
+			await withApi(async ({ baseUrl }) => {
+				const res = await fetch(`${baseUrl}/api/auth/login`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: chunkedBody(padJson(2001)),
+					duplex: "half",
+				} as RequestInit);
+				expect(res.status).toBe(413);
+				expect((await res.json()).error).toBe("too large");
+			});
+		},
+		30_000,
+	);
+
+	test.concurrent(
+		"chunked JSON POST under the limit is still parsed",
+		async () => {
+			await withApi(async ({ baseUrl }) => {
+				const res = await fetch(`${baseUrl}/api/auth/login`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: chunkedBody(JSON.stringify({ identifier: "nobody@example.com", password: "wrong-password" })),
+					duplex: "half",
+				} as RequestInit);
+				expect(res.status).toBe(401);
+			});
+		},
+		30_000,
+	);
+
+	test.concurrent(
+		"form body of exactly 16 KB is accepted",
+		async () => {
+			await withApi(async ({ baseUrl }) => {
+				const body = padForm(16_000);
+				expect(Buffer.byteLength(body)).toBe(16_000);
+				const res = await fetch(`${baseUrl}/api/auth/google/callback`, {
+					method: "POST",
+					headers: { "Content-Type": "application/x-www-form-urlencoded" },
+					body,
+					redirect: "manual",
+				});
+				expect(res.status).toBe(303);
+			});
+		},
+		30_000,
+	);
+
+	test.concurrent(
+		"oversized form POST with Content-Length returns 413",
+		async () => {
+			await withApi(async ({ baseUrl }) => {
+				const res = await fetch(`${baseUrl}/api/auth/google/callback`, {
+					method: "POST",
+					headers: { "Content-Type": "application/x-www-form-urlencoded" },
+					body: padForm(16_001),
+					redirect: "manual",
+				});
+				expect(res.status).toBe(413);
+				expect((await res.json()).error).toBe("too large");
+			});
+		},
+		30_000,
+	);
+
+	test.concurrent(
+		"chunked form POST with no Content-Length is rejected once it exceeds the limit",
+		async () => {
+			await withApi(async ({ baseUrl }) => {
+				const res = await fetch(`${baseUrl}/api/auth/google/callback`, {
+					method: "POST",
+					headers: { "Content-Type": "application/x-www-form-urlencoded" },
+					body: chunkedBody(padForm(16_001)),
+					duplex: "half",
+					redirect: "manual",
+				} as RequestInit);
+				expect(res.status).toBe(413);
+				expect((await res.json()).error).toBe("too large");
+			});
 		},
 		30_000,
 	);
