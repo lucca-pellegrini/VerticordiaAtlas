@@ -20,6 +20,7 @@ import {
 } from "../src/client/home.ts";
 import { glyphInk, PIN } from "../src/client/icons-lib.ts";
 import { ICONS, svgIcon } from "../src/client/icons.ts";
+import { emptyProfile } from "../src/client/map/db.ts";
 import {
 	DRAW_CONTROLS_HTML,
 	hexToHsv,
@@ -917,6 +918,29 @@ describe("modularized map and home helpers", () => {
 	}, 30_000);
 });
 
+describe("emptyProfile", () => {
+	const blank = { name: "Default", found: [], drawings: [], userMarkers: [], userCats: [] };
+
+	test.concurrent("treats a new Default profile as empty", () => {
+		expect(emptyProfile(blank)).toBe(true);
+		expect(emptyProfile({ ...blank, view: {}, cameras: {} })).toBe(true);
+	});
+
+	test.concurrent("treats finds, drawings, markers, and categories as progress", () => {
+		expect(emptyProfile({ ...blank, found: [1] })).toBe(false);
+		expect(emptyProfile({ ...blank, drawings: [{ id: "d1" }] })).toBe(false);
+		expect(emptyProfile({ ...blank, userMarkers: [{ id: -1 }] })).toBe(false);
+		expect(emptyProfile({ ...blank, userCats: [{ id: 1 }] })).toBe(false);
+	});
+
+	test.concurrent("treats view, cameras, a saved map, or a custom name as progress", () => {
+		expect(emptyProfile({ ...blank, view: { "the-lands-between": { hideFound: true } } })).toBe(false);
+		expect(emptyProfile({ ...blank, cameras: { "the-lands-between": { lng: 0, lat: 0, zoom: 8 } } })).toBe(false);
+		expect(emptyProfile({ ...blank, map: "the-lands-between" })).toBe(false);
+		expect(emptyProfile({ ...blank, name: "Playthrough 1" })).toBe(false);
+	});
+});
+
 describe("sync client engine (createSync)", () => {
 	function makeMockEnv() {
 		const profiles = new Map<string, any>();
@@ -926,8 +950,7 @@ describe("sync client engine (createSync)", () => {
 
 		const store = {
 			profiles: async () => [...profiles.values()].map((p) => structuredClone(p)),
-			isEmpty: (p: any) =>
-				!p.found?.length && !p.drawings?.length && !p.userMarkers?.length && !p.userCats?.length,
+			isEmpty: emptyProfile,
 			metaEntries: async () => [...meta.entries()].map(([k, v]) => ({ k, v: structuredClone(v) })),
 			putProfile: async (rec: any) => {
 				profiles.set(rec.key, structuredClone(rec));
@@ -1002,6 +1025,47 @@ describe("sync client engine (createSync)", () => {
 		const env = { profiles, meta, serverItems, store, ui, api, events, pulls: [] as string[], tick: () => ++clock };
 		return env;
 	}
+
+	test("keeps never-sent local view and camera progress when a remote profile arrives", async () => {
+		const env = makeMockEnv();
+		env.profiles.set("totk:local-view", {
+			key: "totk:local-view",
+			id: "local-view",
+			game: "totk",
+			name: "Default",
+			found: [],
+			view: { hyrule: { hidden: [3], hideFound: true } },
+			cameras: { hyrule: { lng: 12.5, lat: -4.2, zoom: 9 } },
+			map: "hyrule",
+		});
+		env.serverItems.set("profile:totk:remote-1", {
+			value: { name: "Playthrough 1", found: [10, 20], updated: 500 },
+			updated_at: 500,
+		});
+
+		const origNav = (globalThis as any).navigator;
+		const origAdd = (globalThis as any).addEventListener;
+		const origDoc = (globalThis as any).document;
+		(globalThis as any).navigator = { onLine: true };
+		(globalThis as any).addEventListener = () => {};
+		(globalThis as any).document = { addEventListener: () => {}, visibilityState: "visible" };
+
+		const sync = createSync({ store: env.store, ui: env.ui, api: env.api });
+		try {
+			sync.start();
+			await new Promise((r) => setTimeout(r, 30));
+
+			expect(env.profiles.has("totk:local-view")).toBe(true);
+			expect(env.profiles.get("totk:local-view")?.view?.hyrule?.hideFound).toBe(true);
+			expect(env.profiles.get("totk:remote-1")?.found).toEqual([10, 20]);
+			expect(env.serverItems.get("profile:totk:local-view")?.value.view?.hyrule?.hidden).toEqual([3]);
+		} finally {
+			sync.stop();
+			(globalThis as any).navigator = origNav;
+			(globalThis as any).addEventListener = origAdd;
+			(globalThis as any).document = origDoc;
+		}
+	}, 60_000);
 
 	test("adopts remote profile over empty local placeholder and pushes local edits", async () => {
 		const env = makeMockEnv();

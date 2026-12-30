@@ -80,9 +80,18 @@ export const setMeta = (k: string, v: any): Promise<void> => {
 	return done;
 };
 
+const hasKeys = (v: any): boolean => !!v && typeof v === "object" && Object.keys(v).length > 0;
+
 // a profile with no progress yet (what a new device starts with)
 export const emptyProfile = (p: any): boolean =>
-	!p.found?.length && !p.drawings?.length && !p.userMarkers?.length && !p.userCats?.length;
+	!p.found?.length &&
+	!p.drawings?.length &&
+	!p.userMarkers?.length &&
+	!p.userCats?.length &&
+	!hasKeys(p.view) &&
+	!hasKeys(p.cameras) &&
+	!p.map &&
+	(!p.name || p.name === "Default");
 
 // what sync reads and writes: this device's IndexedDB
 export const syncStore: SyncStore = {
