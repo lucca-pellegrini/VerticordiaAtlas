@@ -602,7 +602,8 @@ export function openStats(): void {
 
 	const loadOne = async (m: any): Promise<void> => {
 		try {
-			const data = await mapData(m);
+			// keep the open map; unused maps stay in the dialog-local `raw` while it is open
+			const data = await mapData(m, m.slug === current);
 			raw.set(m.slug, data);
 			results.set(m.slug, aggregate(data, state.found));
 		} catch {
