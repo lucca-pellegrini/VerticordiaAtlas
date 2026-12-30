@@ -629,6 +629,101 @@ describe("server/api and server/ws integration", () => {
 		60_000,
 	);
 
+	test.serial(
+		"sync pull skips a corrupt user_data row and still returns the good items",
+		async () => {
+			const newRes = await fetch(`${baseUrl}/api/auth/secret/new`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: "{}",
+			});
+			const { secret } = await newRes.json();
+			const confirmRes = await fetch(`${baseUrl}/api/auth/secret/confirm`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ secret }),
+			});
+			expect(confirmRes.status).toBe(200);
+			const cookie = (confirmRes.headers.get("set-cookie") || "").split(";")[0];
+			const { user } = await confirmRes.json();
+
+			const push = await fetch(`${baseUrl}/api/sync`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json", Cookie: cookie },
+				body: JSON.stringify({
+					items: [
+						{
+							key: "profile:elden-ring:good",
+							value: { name: "Good", found: [1], updated: 1 },
+							base: 0,
+						},
+						{
+							key: "meta:presets:elden-ring",
+							value: { presets: [] },
+							base: 0,
+						},
+					],
+				}),
+			});
+			expect(push.status).toBe(200);
+
+			api._db
+				.prepare("INSERT INTO user_data (user_id, key, value, updated_at) VALUES (?, ?, ?, ?)")
+				.run(user.id, "profile:elden-ring:bad", "{not-json", Date.now());
+
+			const pull = await fetch(`${baseUrl}/api/sync`, { headers: { Cookie: cookie } });
+			expect(pull.status).toBe(200);
+			const data = await pull.json();
+			expect(data.error).toBeUndefined();
+			const keys = data.items.map((it: { key: string }) => it.key).sort();
+			expect(keys).toEqual(["meta:presets:elden-ring", "profile:elden-ring:good"]);
+			expect(data.items.find((it: { key: string }) => it.key === "profile:elden-ring:good").value.found).toEqual([
+				1,
+			]);
+
+			// Push of another key still succeeds while the corrupt row is present
+			const pushOther = await fetch(`${baseUrl}/api/sync`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json", Cookie: cookie },
+				body: JSON.stringify({
+					items: [
+						{
+							key: "profile:elden-ring:other",
+							value: { name: "Other", found: [3], updated: 2 },
+							base: 0,
+						},
+					],
+				}),
+			});
+			expect(pushOther.status).toBe(200);
+
+			// A valid write of the corrupt key repairs the row instead of 500ing
+			const repair = await fetch(`${baseUrl}/api/sync`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json", Cookie: cookie },
+				body: JSON.stringify({
+					items: [
+						{
+							key: "profile:elden-ring:bad",
+							value: { name: "Repaired", found: [2], updated: 2 },
+							base: 0,
+						},
+					],
+				}),
+			});
+			expect(repair.status).toBe(200);
+			expect((await repair.json()).results[0].status).toBe("ok");
+
+			const pullAfter = await fetch(`${baseUrl}/api/sync`, { headers: { Cookie: cookie } });
+			expect(pullAfter.status).toBe(200);
+			const after = await pullAfter.json();
+			expect(after.items.find((it: { key: string }) => it.key === "profile:elden-ring:bad").value.found).toEqual([
+				2,
+			]);
+		},
+		30_000,
+	);
+
 	test.skipIf(!HAS_RE7_BAKER_RANCH_TILES).concurrent(
 		"collectMapPackItems gathers all metadata and tiles with root URLs and deduplication info",
 		async () => {
