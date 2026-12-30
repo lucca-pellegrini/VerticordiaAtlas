@@ -476,6 +476,58 @@ describe("modularized map and home helpers", () => {
 		expect("foundAt" in allInvalid).toBe(false);
 	}, 30_000);
 
+	test("cleanUserData sanitizes saved map views so hidden and collapsed stay iterable", () => {
+		const dirty: any = {
+			view: {
+				main: {
+					hidden: 1,
+					collapsed: { a: 1 },
+					hideFound: "yes",
+					tagStrict: 1,
+					presetId: 9,
+					baseline: "nope",
+					tag: { id: 2 },
+				},
+				keep: {
+					hidden: [10, "x", Infinity, 20],
+					collapsed: [1, "user-markers", "", null, { g: 1 }],
+					hideFound: true,
+					tagStrict: false,
+					presetId: "p1",
+					baseline: [10, "bad", 20],
+					tag: "untagged",
+				},
+				broken: 3,
+			},
+		};
+		const cleaned = cleanUserData(dirty);
+		expect(cleaned.view.main).toEqual({
+			hidden: [],
+			hideFound: true,
+			collapsed: [],
+			presetId: null,
+			baseline: null,
+			tag: null,
+			tagStrict: true,
+		});
+		expect(cleaned.view.keep).toEqual({
+			hidden: [10, 20],
+			hideFound: true,
+			collapsed: [1, "user-markers"],
+			presetId: "p1",
+			baseline: [10, 20],
+			tag: "untagged",
+			tagStrict: false,
+		});
+		expect(cleaned.view.broken).toBeUndefined();
+		// loadMapState does new Set(v.hidden || []) / new Set(v.collapsed || []); those must not throw
+		expect(() => new Set(cleaned.view.main.hidden || [])).not.toThrow();
+		expect(() => new Set(cleaned.view.main.collapsed || [])).not.toThrow();
+		expect([...new Set(cleaned.view.keep.hidden)]).toEqual([10, 20]);
+		expect(cleanUserData({ view: 1 } as any).view).toEqual({});
+		expect("view" in cleanUserData({ found: [1] } as any)).toBe(false);
+	}, 30_000);
+
 	test("found.ts central mutation, bulk stamping, undo restoring old stamps, and legacy tolerance", () => {
 		loadFoundFromProfile({ found: [1, 2], foundAt: { "1": 1000 } });
 		expect([...state.found]).toEqual([1, 2]);
@@ -1088,6 +1140,62 @@ describe("sync client engine (createSync)", () => {
 			expect(sends).toBeLessThanOrEqual(2); // only a is hashed again; b and c stay clean
 			expect(env.pulls[0]).toBe("sync");
 			expect(env.pulls.at(-1)).toMatch(/^sync\?since=\d+$/);
+		} finally {
+			sync.stop();
+			(globalThis as any).navigator = origNav;
+			(globalThis as any).addEventListener = origAdd;
+			(globalThis as any).document = origDoc;
+		}
+	}, 60_000);
+
+	test("applyRemote sanitizes a synced profile so a bad view cannot crash map boot", async () => {
+		const env = makeMockEnv();
+		env.serverItems.set("profile:totk:remote-bad", {
+			value: {
+				name: "Broken view",
+				found: [10, "nope", 20],
+				cameras: { main: { lng: 1, lat: 2, zoom: 8 }, bad: { lng: "x" } },
+				view: {
+					"the-lands-between": {
+						hidden: 1,
+						collapsed: { g: 1 },
+						hideFound: "yes",
+						tagStrict: 0,
+					},
+				},
+				updated: 500,
+			},
+			updated_at: 500,
+		});
+
+		const origNav = (globalThis as any).navigator;
+		const origAdd = (globalThis as any).addEventListener;
+		const origDoc = (globalThis as any).document;
+		(globalThis as any).navigator = { onLine: true };
+		(globalThis as any).addEventListener = () => {};
+		(globalThis as any).document = { addEventListener: () => {}, visibilityState: "visible" };
+
+		const sync = createSync({ store: env.store, ui: env.ui, api: env.api });
+		try {
+			sync.start();
+			await new Promise((r) => setTimeout(r, 30));
+
+			const stored = env.profiles.get("totk:remote-bad");
+			expect(stored?.found).toEqual([10, 20]);
+			expect(stored?.cameras).toEqual({ main: { lng: 1, lat: 2, zoom: 8 } });
+			expect(stored?.view?.["the-lands-between"]).toEqual({
+				hidden: [],
+				hideFound: true,
+				collapsed: [],
+				presetId: null,
+				baseline: null,
+				tag: null,
+				tagStrict: false,
+			});
+			const v = stored.view["the-lands-between"];
+			expect(() => new Set(v.hidden || [])).not.toThrow();
+			expect(() => new Set(v.collapsed || [])).not.toThrow();
+			expect(env.events.remoteChanged).toEqual([["profile:totk:remote-bad"]]);
 		} finally {
 			sync.stop();
 			(globalThis as any).navigator = origNav;
