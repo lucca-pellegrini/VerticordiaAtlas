@@ -116,6 +116,10 @@ terminal it also opens a dashboard for live request, tile, card, and sync
 monitoring, browsing the game catalog, and running scrape, update, prune, and
 card jobs in background tabs. Pass `--no-tui` to run without the dashboard.
 
+Production must run behind a correctly configured reverse proxy that
+terminates TLS and sets forwarded headers. Enable `trustProxy: true` in
+`site.json` (or `TRUST_PROXY=1`) so the server honours those headers.
+
 <img alt="Server dashboard TUI showing the games catalog" src="public/screenshots/dashboard-tui-catalog.jpg" width="720">
 
 ## License

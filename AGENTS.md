@@ -165,7 +165,7 @@ tests/
     - Because UI rendering uses template strings and `innerHTML`, always escape dynamic text with `esc()` (`src/shared/escape.ts`).
     - Markdown descriptions rendered through `renderMd()` (`src/client/map/markdown.ts`) escape raw HTML tokens and restrict links to `http:`/`https:` or internal `#loc=<id>` references.
     - `server/server.ts` emits a strict `Content-Security-Policy` header on HTML responses using SHA-256 hashes for the inline theme bootstrap scripts in `<head>`. Do not add new inline `<script>` blocks or inline event handlers (`onclick=`, etc.) without updating `collectInlineScriptHashes()` in `server/server.ts`.
-    - Proxy headers (`X-Forwarded-For`, `X-Real-IP`, `X-Forwarded-Proto`, `X-Forwarded-Host`) are only trusted when `trustProxy: true` in `site.json` (or `TRUST_PROXY=1`). Always resolve client IPs through `resolveClientIp()` (`server/rate-limit.ts`).
+    - The server must run behind a correctly configured reverse proxy that terminates TLS and sets forwarded headers (`X-Forwarded-For`, `X-Real-IP`, `X-Forwarded-Proto`, `X-Forwarded-Host`). Bun does not terminate TLS, so this is the production deployment model. In production, trust those headers by setting `trustProxy: true` in `site.json` (or `TRUST_PROXY=1`). Proxy headers are honoured only when that flag is on, including WebSocket Origin checks against `X-Forwarded-Host`. Always resolve client IPs through `resolveClientIp()` (`server/rate-limit.ts`).
 
 4. **Testability of Client Modules**:
     - Guard top-level browser DOM side effects (`document`, `window`, `marked`, `matchMedia`) in client modules when they export pure functions or state helpers, so `bun test` can import and test them directly in a non-DOM environment.
