@@ -343,11 +343,51 @@ export function createApi({
 		return `${proto}//${host}`;
 	};
 
+	// Reject oversized bodies from Content-Length when present, then stream at most `limit` bytes so a
+	// chunked POST with no Content-Length cannot force the process to buffer an unbounded payload.
+	async function readLimitedText(req: Request, limit: number): Promise<string> {
+		const declared = req.headers.get("content-length");
+		if (declared !== null && declared !== "") {
+			const n = Number(declared);
+			if (Number.isFinite(n) && n > limit) throw httpError(413, "too large");
+		}
+		const stream = req.body;
+		if (!stream) return "";
+		const reader = stream.getReader();
+		const chunks: Uint8Array[] = [];
+		let total = 0;
+		try {
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				if (!value || value.byteLength === 0) continue;
+				if (total + value.byteLength > limit) {
+					try {
+						await reader.cancel();
+					} catch {}
+					throw httpError(413, "too large");
+				}
+				total += value.byteLength;
+				chunks.push(value);
+			}
+		} finally {
+			try {
+				reader.releaseLock();
+			} catch {}
+		}
+		if (total === 0) return "";
+		const buf = new Uint8Array(total);
+		let offset = 0;
+		for (const chunk of chunks) {
+			buf.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		return new TextDecoder().decode(buf);
+	}
 	async function readJson(req: Request, limit: number): Promise<any> {
 		if (!String(req.headers.get("content-type") || "").startsWith("application/json"))
 			throw httpError(415, "expected JSON");
-		const text = await req.text();
-		if (text.length > limit) throw httpError(413, "too large");
+		const text = await readLimitedText(req, limit);
 		try {
 			return JSON.parse(text || "{}");
 		} catch {
@@ -357,8 +397,7 @@ export function createApi({
 	async function readForm(req: Request, limit: number): Promise<Record<string, string>> {
 		if (!String(req.headers.get("content-type") || "").startsWith("application/x-www-form-urlencoded"))
 			throw httpError(415, "expected a form");
-		const text = await req.text();
-		if (text.length > limit) throw httpError(413, "too large");
+		const text = await readLimitedText(req, limit);
 		return Object.fromEntries(new URLSearchParams(text));
 	}
 	function httpError(status: number, message: string, extra?: Record<string, unknown>): HttpError {
