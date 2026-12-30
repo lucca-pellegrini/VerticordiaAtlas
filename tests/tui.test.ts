@@ -1063,11 +1063,24 @@ describe("TUI ecosystem components & helpers", () => {
 
 		// Reorder: swap game-a with game-b using "]"
 		expect(catalog.handleKey({ name: "]" } as any)).toBe(true);
-		await new Promise((r) => setTimeout(r, 60));
+		await catalog.whenIdle();
 		const updatedRaw = await Bun.file(`${tmpDir}/index.json`).text();
 		const updated = JSON.parse(updatedRaw);
 		expect(updated.games[0].slug).toBe("game-b");
 		expect(updated.games[1].slug).toBe("game-a");
+
+		// Overlapping "]" presses must apply in order and persist the final swap
+		expect(catalog.handleKey({ name: "]" } as any)).toBe(true);
+		expect(catalog.handleKey({ name: "]" } as any)).toBe(true);
+		await catalog.whenIdle();
+		const overlapped = JSON.parse(await Bun.file(`${tmpDir}/index.json`).text());
+		expect(overlapped.games.map((g: { slug: string }) => g.slug)).toEqual([
+			"game-b",
+			"game-c",
+			"game-d",
+			"game-a",
+			"game-e",
+		]);
 
 		// Real-time external index.json updates
 		const externalGames = {
