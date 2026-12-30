@@ -62,6 +62,7 @@ export interface GamesCatalogView {
 	root: BoxRenderable;
 	reload(): Promise<void>;
 	handleKey(key: KeyEvent): boolean;
+	whenIdle(): Promise<void>;
 	resize(width: number, height: number): void;
 	focus(): void;
 	blur(): void;
@@ -295,11 +296,15 @@ export async function createGamesCatalogView(opts: GamesCatalogOptions): Promise
 		renderGrid();
 	}
 
-	async function saveIndexData() {
+	let saveChain: Promise<void> = Promise.resolve();
+	let reorderChain: Promise<void> = Promise.resolve();
+	let saveSeq = 0;
+
+	async function writeIndexData() {
 		try {
 			isSelfWriting = true;
 			const data = { games: allGames };
-			const tmp = `${indexPath}.tmp.${process.pid}.${Date.now()}`;
+			const tmp = `${indexPath}.tmp.${process.pid}.${Date.now()}.${++saveSeq}`;
 			await Bun.write(tmp, JSON.stringify(data, null, "\t") + "\n");
 			await rename(tmp, indexPath);
 		} catch (e: any) {
@@ -309,6 +314,32 @@ export async function createGamesCatalogView(opts: GamesCatalogOptions): Promise
 				isSelfWriting = false;
 			}, 300);
 		}
+	}
+
+	function saveIndexData(): Promise<void> {
+		const run = saveChain.then(writeIndexData, writeIndexData);
+		saveChain = run.then(
+			() => {},
+			() => {},
+		);
+		return run;
+	}
+
+	function queueReorder(dir: -1 | 1): Promise<void> {
+		const run = reorderChain.then(
+			() => moveGame(dir),
+			() => moveGame(dir),
+		);
+		reorderChain = run.then(
+			() => {},
+			() => {},
+		);
+		return run;
+	}
+
+	async function whenIdle(): Promise<void> {
+		await reorderChain;
+		await saveChain;
 	}
 
 	// Dynamic pool of cards
@@ -741,6 +772,7 @@ export async function createGamesCatalogView(opts: GamesCatalogOptions): Promise
 		blur() {
 			if (modalState) closeModal();
 		},
+		whenIdle,
 		handleKey(key: KeyEvent): boolean {
 			// Handle modal keys if modal is open
 			if (modalState === "edit") {
@@ -959,13 +991,13 @@ export async function createGamesCatalogView(opts: GamesCatalogOptions): Promise
 			if (key.name === "[") {
 				key.preventDefault?.();
 				key.stopPropagation?.();
-				moveGame(-1);
+				void queueReorder(-1);
 				return true;
 			}
 			if (key.name === "]") {
 				key.preventDefault?.();
 				key.stopPropagation?.();
-				moveGame(1);
+				void queueReorder(1);
 				return true;
 			}
 			if (key.name === "/") {
