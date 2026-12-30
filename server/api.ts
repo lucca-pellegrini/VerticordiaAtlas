@@ -714,23 +714,33 @@ export function createApi({
 	const getSyncData = db.prepare("SELECT value, updated_at FROM user_data WHERE user_id = ? AND key = ?");
 	const putSyncData = db.prepare(`INSERT INTO user_data (user_id, key, value, updated_at) VALUES (?, ?, ?, ?)
 		ON CONFLICT (user_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`);
+	// Stored user_data is normally JSON we wrote. Disk damage or a hand-edited database can leave a row that
+	// JSON.parse rejects; skip that row (and log) so one bad value cannot 500 the rest of the account's sync.
+	const readStoredSyncValue = (key: string, raw: string | null): { ok: true; value: any } | { ok: false } => {
+		if (raw === null) return { ok: true, value: null };
+		try {
+			return { ok: true, value: JSON.parse(raw) };
+		} catch (e: any) {
+			console.error("api: corrupt user_data JSON:", key, e?.message || e);
+			return { ok: false };
+		}
+	};
 	const pushTransaction = db.transaction((userId: string, items: SyncItem[]): SyncPushResult[] => {
 		const results: SyncPushResult[] = [];
 		for (const it of items) {
 			const cur = getSyncData.get(userId, it.key) as
 				{ value: string | null; updated_at: number } | null | undefined;
 			const base = Number.isFinite(it.base) ? Number(it.base) : 0;
-			if (cur) {
-				const curValue = cur.value === null ? null : JSON.parse(cur.value);
-				if (sendKey(it.key, curValue) === sendKey(it.key, it.value)) {
+			const parsed = cur ? readStoredSyncValue(it.key, cur.value) : { ok: true as const, value: null };
+			if (cur && parsed.ok) {
+				if (sendKey(it.key, parsed.value) === sendKey(it.key, it.value)) {
 					results.push({ key: it.key, status: "ok", updated_at: cur.updated_at, same: true });
 					continue;
 				}
 			}
-			if (cur && cur.updated_at > base) {
-				const curValue = cur.value === null ? null : JSON.parse(cur.value);
-				if (contentKey(it.key, curValue) !== contentKey(it.key, it.value)) {
-					results.push({ key: it.key, status: "conflict", value: curValue, updated_at: cur.updated_at });
+			if (cur && parsed.ok && cur.updated_at > base) {
+				if (contentKey(it.key, parsed.value) !== contentKey(it.key, it.value)) {
+					results.push({ key: it.key, status: "conflict", value: parsed.value, updated_at: cur.updated_at });
 					continue;
 				}
 			}
@@ -749,16 +759,21 @@ export function createApi({
 		return res;
 	}
 	// since: only rows touched at or after that time (inclusive, so equal timestamps are never lost); 0 = every row
-	const syncPull = (userId: string, since = 0): SyncItem[] =>
-		(
-			db
-				.prepare("SELECT key, value, updated_at FROM user_data WHERE user_id = ? AND updated_at >= ?")
-				.all(userId, since) as {
-				key: string;
-				value: string | null;
-				updated_at: number;
-			}[]
-		).map((r) => ({ key: r.key, value: r.value === null ? null : JSON.parse(r.value), updated_at: r.updated_at }));
+	const syncPull = (userId: string, since = 0): SyncItem[] => {
+		const items: SyncItem[] = [];
+		for (const r of db
+			.prepare("SELECT key, value, updated_at FROM user_data WHERE user_id = ? AND updated_at >= ?")
+			.all(userId, since) as {
+			key: string;
+			value: string | null;
+			updated_at: number;
+		}[]) {
+			const parsed = readStoredSyncValue(r.key, r.value);
+			if (!parsed.ok) continue;
+			items.push({ key: r.key, value: parsed.value, updated_at: r.updated_at });
+		}
+		return items;
+	};
 
 	/* ---------- live updates: a WebSocket per signed-in device, told when another device pushed ---------- */
 	const MAX_SOCKETS_PER_USER = 8;
