@@ -63,8 +63,9 @@ include `jose` (Google OIDC ID token verification), `@aws-sdk/client-sesv2`
 (transactional email verification and password reset, with a local development
 console/file fallback), `confusables` and `unicode-case-folding` (UTS #39
 homograph and case-folding protection for usernames), `unique-names-generator`
-(memorable account pseudonyms), and `sharp` (loaded lazily for tile stitching
-and downsampling so the server can boot without it). CLI and server terminal
+(memorable account pseudonyms), `sharp` (loaded lazily for tile stitching
+and downsampling so the server can boot without it), and `@sentry/bun`
+(optional server error, trace, and log reporting). CLI and server terminal
 dashboards are built with `@opentui/core`. Atlas runs without advertising or
 analytics, and relies entirely on vanilla TypeScript bundled and executed by
 Bun.
@@ -117,6 +118,27 @@ monitoring, browsing the game catalog, and running scrape, update, prune, and
 card jobs in background tabs. Pass `--no-tui` to run without the dashboard.
 
 <img alt="Server dashboard TUI showing the games catalog" src="public/screenshots/dashboard-tui-catalog.jpg" width="720">
+
+## Sentry
+
+Server-side error, trace, and log reporting uses `@sentry/bun` when
+`SENTRY_DSN` is set. Copy `.env.sentry.example` to `.env.sentry`, or export
+the variable in the process environment. When `SENTRY_DSN` is unset, Sentry
+stays off so tests, CI, and local runs keep working.
+
+- `SENTRY_DSN`: project DSN. Required to send events.
+- `SENTRY_ENVIRONMENT`: environment name. Falls back to `NODE_ENV`,
+  then `development`.
+- `SENTRY_RELEASE`: release id. Falls back to the current git SHA.
+- `SENTRY_TRACES_SAMPLE_RATE`: trace sample rate from `0` to `1`.
+  Defaults to `1` outside production and `0.1` in production.
+- `SENTRY_VERIFY`: set to `1` outside production to enable
+  `GET /__sentry-verify`, which throws a test error.
+
+The SDK does not send client IPs, cookies, request headers, bodies, or query
+strings. The browser map client is not instrumented: it has zero npm runtime
+dependencies, and the Sentry browser SDK would exceed the current `app.js`
+bundle budget.
 
 ## License
 
