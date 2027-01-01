@@ -50,6 +50,7 @@ import {
 import type { LoadedGame, MarkerCardInfo } from "./cards.ts";
 import { isValidPackSlug, streamOfflinePack } from "./offline-pack.ts";
 import { resolveClientIp } from "./rate-limit.ts";
+import { captureRequestError, flushSentry, initSentry, sentryTestErrorMessage, sentryVerifyEnabled } from "./sentry.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_TARGET_BYTES, parseSize, TileCache } from "./tile-cache.ts";
 import { createTileService } from "./tile-service.ts";
 
@@ -789,6 +790,7 @@ let mediaUrl = "https://atlas-media.verticordia.com";
 let api!: ReturnType<typeof createApi>;
 
 if (import.meta.main) {
+	initSentry();
 	// Ensure client TypeScript bundles are fresh before accepting requests
 	await buildClient();
 	inlineScriptHashes = await collectInlineScriptHashes(PUBLIC);
@@ -863,6 +865,10 @@ if (import.meta.main) {
 
 			try {
 				const parsed = parseUrl(req.url);
+				if (parsed?.pathname === "/__sentry-verify") {
+					if (!sentryVerifyEnabled()) return wrapResponse(send(404, "not found"));
+					throw new Error(sentryTestErrorMessage());
+				}
 				if (!parsed) {
 					const r = wrapResponse(send(400, "bad request"));
 					dashboard.onRequest({
@@ -1073,6 +1079,7 @@ if (import.meta.main) {
 				return r;
 			} catch (e) {
 				console.error(e);
+				captureRequestError(e);
 				dashboard.onRequest({
 					method: req.method,
 					path: url.pathname,
@@ -1114,6 +1121,9 @@ if (import.meta.main) {
 		} catch {}
 		try {
 			api.close();
+		} catch {}
+		try {
+			await flushSentry();
 		} catch {}
 		process.exit(0);
 	};

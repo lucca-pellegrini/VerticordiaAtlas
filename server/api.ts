@@ -18,6 +18,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import zlib from "node:zlib";
 
+import { captureRequestError } from "./sentry.ts";
+
 const gzipAsync = promisify(zlib.gzip);
 const brotliCompressAsync = promisify(zlib.brotliCompress);
 
@@ -2262,6 +2264,7 @@ export function createApi({
 		} catch (e: any) {
 			if (e.status) return json(e.status, { error: e.message, ...(e.extra || {}) });
 			console.error("api:", e);
+			captureRequestError(e);
 			return json(500, { error: "server error" });
 		}
 	}
@@ -2290,6 +2293,7 @@ export function createApi({
 			}
 		} catch (e: any) {
 			console.error("api: cleanup failed:", e.message);
+			captureRequestError(e);
 		}
 	};
 	sweep();
